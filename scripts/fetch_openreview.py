@@ -4,11 +4,13 @@ meta-reviews, and decisions (excluding comments and rebuttals).
 Outputs:
 - ICLR 2018-2026 -> data/raw/iclr_{year}.jsonl.gz
 - ICLR 2027      -> data/holdout/iclr_2027.jsonl.gz
+                    (SHA-256 of the gzip file -> hashes/iclr_2027.sha256)
 
 Each line is a JSON object for one submission:
 {
     "year": int,
     "api_version": 1 | 2,
+    "status": "active" | "withdrawn" | "desk_rejected",
     "submission": { ...raw submission note dict (without details)... },
     "official_reviews": [ ...raw Official_Review reply dicts... ],
     "meta_reviews": [ ...raw Meta_Review reply dicts... ],
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import sys
@@ -38,6 +41,7 @@ load_dotenv()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = REPO_ROOT / "data" / "raw"
 HOLDOUT_DIR = REPO_ROOT / "data" / "holdout"
+HASH_DIR = REPO_ROOT / "hashes"
 
 V1_YEARS = set(range(2018, 2024))
 V2_YEARS = set(range(2024, 2028))
@@ -127,10 +131,18 @@ def classify_reply(reply: dict[str, Any], api_version: int) -> str | None:
     return None
 
 
-def note_to_record(note: Any, year: int, api_version: int) -> dict[str, Any]:
+def note_to_record(
+    note: Any, year: int, api_version: int, status: str | None
+) -> dict[str, Any]:
     raw_note = note.to_json()
     if getattr(note, "number", None) is not None and "number" not in raw_note:
         raw_note["number"] = note.number
+    if status is None:
+        venueid = (raw_note.get("content", {}).get("venueid") or {}).get("value", "")
+        status = {
+            "Withdrawn_Submission": "withdrawn",
+            "Desk_Rejected_Submission": "desk_rejected",
+        }.get(venueid.rsplit("/", 1)[-1], "active")
     details = getattr(note, "details", None) or {}
     direct_replies = details.get("directReplies", [])
 
@@ -147,6 +159,7 @@ def note_to_record(note: Any, year: int, api_version: int) -> dict[str, Any]:
     return {
         "year": year,
         "api_version": api_version,
+        "status": status,
         "submission": raw_note,
         **buckets,
     }
@@ -171,15 +184,22 @@ def fetch_year(
 
     api_version = 1 if year in V1_YEARS else 2
     if api_version == 1:
-        invitation = f"ICLR.cc/{year}/Conference/-/Blind_Submission"
-        _, total = call_with_retry(
-            client_v1.get_notes, invitation=invitation, limit=1, with_count=True
-        )
+        # API v1 moves withdrawn and desk-rejected papers out of Blind_Submission into their own invitations
+        client = client_v1
+        sources = [
+            (f"ICLR.cc/{year}/Conference/-/Blind_Submission", "active"),
+            (f"ICLR.cc/{year}/Conference/-/Withdrawn_Submission", "withdrawn"),
+            (f"ICLR.cc/{year}/Conference/-/Desk_Rejected_Submission", "desk_rejected"),
+        ]
     else:
-        invitation = f"ICLR.cc/{year}/Conference/-/Submission"
-        _, total = call_with_retry(
-            client_v2.get_notes, invitation=invitation, limit=1, with_count=True
-        )
+        # API v2 keeps every paper in Submission; status is read from content.venueid
+        client = client_v2
+        sources = [(f"ICLR.cc/{year}/Conference/-/Submission", None)]
+    counts = [
+        call_with_retry(client.get_notes, invitation=inv, limit=1, with_count=True)[1]
+        for inv, _ in sources
+    ]
+    total = sum(counts)
 
     print(
         f"\n[start] ICLR {year} (API v{api_version}) | {total} submissions -> {out_path}",
@@ -191,23 +211,14 @@ def fetch_year(
     review_count = 0
     meta_count = 0
     decision_count = 0
-    offset = 0
 
     with gzip.open(partial_path, "wt", encoding="utf-8") as gz_out:
         with tqdm(total=total, desc=f"ICLR {year}", unit="paper") as pbar:
-            while offset < total:
-                if api_version == 1:
+            for (invitation, status), count in zip(sources, counts):
+                offset = 0
+                while offset < count:
                     batch = call_with_retry(
-                        client_v1.get_notes,
-                        invitation=invitation,
-                        details="directReplies",
-                        limit=PAGE_SIZE,
-                        offset=offset,
-                        sort="number:asc",
-                    )
-                else:
-                    batch = call_with_retry(
-                        client_v2.get_notes,
+                        client.get_notes,
                         invitation=invitation,
                         details="directReplies",
                         limit=PAGE_SIZE,
@@ -215,23 +226,32 @@ def fetch_year(
                         sort="number:asc",
                     )
 
-                if not batch:
-                    break
+                    if not batch:
+                        break
 
-                for note in batch:
-                    record = note_to_record(note, year, api_version)
-                    gz_out.write(json.dumps(record, ensure_ascii=False) + "\n")
-                    written += 1
-                    review_count += len(record["official_reviews"])
-                    meta_count += len(record["meta_reviews"])
-                    decision_count += len(record["decisions"])
+                    for note in batch:
+                        record = note_to_record(note, year, api_version, status)
+                        gz_out.write(json.dumps(record, ensure_ascii=False) + "\n")
+                        written += 1
+                        review_count += len(record["official_reviews"])
+                        meta_count += len(record["meta_reviews"])
+                        decision_count += len(record["decisions"])
 
-                offset += len(batch)
-                pbar.update(len(batch))
-                # Gentle pacing to stay well within OpenReview rate limits
-                time.sleep(0.35)
+                    offset += len(batch)
+                    pbar.update(len(batch))
+                    # Gentle pacing to stay well within OpenReview rate limits
+                    time.sleep(0.35)
 
-    partial_path.rename(out_path)
+    if year == 2027:
+        # Hash before the rename: a finished 2027 file is skipped on rerun, so it must never lack its hash.
+        with open(partial_path, "rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        HASH_DIR.mkdir(exist_ok=True)
+        (HASH_DIR / "iclr_2027.sha256").write_text(
+            f"{digest}  {out_path.name}\n", encoding="utf-8", newline="\n"
+        )
+
+    partial_path.replace(out_path)
     size_mb = out_path.stat().st_size / (1024 * 1024)
     print(
         f"[done] ICLR {year}: {written} papers, {review_count} official reviews, "

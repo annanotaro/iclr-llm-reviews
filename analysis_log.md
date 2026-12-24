@@ -1,1 +1,5 @@
 18 Dec 2026: preregistration frozen at tag prereg-v1
+
+24 Dec 2026: README sections 2.1 and 5 say the code lives in src/, but the repository uses scripts/. The README is frozen at prereg-v1, so scripts/ is kept and this is recorded as a deviation.
+
+24 Dec 2026: pilot scrape of ICLR 2022 and 2024. The scraper now also fetches withdrawn and desk-rejected papers for 2018-2023 (separate API v1 invitations; 2024-2026 already include them) and labels every record active, withdrawn or desk_rejected. 2022: 3422 papers (2617 active, 779 withdrawn, 26 desk-rejected), 13161 official reviews, 47 papers with fewer than 3 reviews (none active). 2024: 7404 papers (5690 active, 1661 withdrawn, 53 desk-rejected), 28028 official reviews, 158 papers with fewer than 3 reviews (7 active). Both years use ratings 1/3/5/6/8/10 and confidence 1-5, and no review has empty text. In 2022 the rating field is called recommendation and the meta-review is the comment of the decision note. 19 desk-rejected 2024 papers have reviews (66 in total), although README section 2.1 says such reviews do not exist.

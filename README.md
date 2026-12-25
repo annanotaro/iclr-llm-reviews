@@ -133,7 +133,7 @@ We also investigate whether the strength and direction of this relationship chan
 
 We repeat the analysis on the held out ICLR 2027 dataset using the same methodology and LLM detectors without further tuning. This allows us to investigate whether the same relationships between LLM scores and reviewer disagreement are observed in 2027. Given the potential changes in both review language and the ability of our detectors to recognise it, we do not make a directional prediction about this relationship in 2027.
 
-### 3.5 Research Question 3: Have confidence scores changed over time and with LLM use?
+### 3.5 RQ3
 
 To address this question, we first visualise confidence scores over time and fit a regression to see if there is an underlying trend that correlates with the dissemination of LLMs beginning in late 2022. Then, we investigate the correlation between the LLM score and reviewer confidence. We perform a two-sided hypothesis test at 5% significance with the null hypothesis that confidence scores do not change with LLM use. We perform permutation testing to determine the rejection region. Because reviews of the same paper are not independent, we shuffle LLM scores only among the reviews of the same paper, never across papers.
 
